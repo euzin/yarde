@@ -142,3 +142,150 @@ yarde는 이름이 `yarde-`로 시작하는 컨테이너와 볼륨, `yardenet` �
 ```sh
 tests/run.sh    # 컨테이너 없이 스텁으로 실행. 실제 ~/.yarde는 건드리지 않는다
 ```
+
+---
+
+# yarde (English)
+
+YARDE — Your Agent-driven Runtime Dev Environment.
+
+A CLI that manages the infrastructure local development needs (databases, caches, message queues, search, object storage, cloud emulators and so on) as containers.
+In Claude Code and Codex you add and start services by talking to a skill, and you can check the current state in a Chrome extension side panel.
+
+- Services are added from a catalog template (`yarde add`), or any image can be defined as a service (`yarde new`).
+- Ports are published on `127.0.0.1` only.
+- Passwords are generated on the machine by `yarde add`/`yarde new` and stored only in `~/.yarde/services/<name>/service.env` (0600).
+
+Supported runtime: Apple Container (macOS)
+Runtime calls: `lib/runtime_apple.sh`
+
+## Install
+
+Requirements: macOS, [Apple Container](https://github.com/apple/container), bash, python3.
+
+```sh
+git clone <this repo> && cd yarde
+bin/yarde setup            # create ~/.yarde and the ~/.local/bin/yarde symlink
+yarde init                 # start the container system, create the network
+yarde skill install        # install the Claude Code and Codex skill (--claude / --codex for one only)
+yarde extension install    # register the Chrome native messaging host (optional)
+```
+
+Chrome extension setup: `chrome://extensions` → Developer mode → "Load unpacked" → select this repository's `extension/` directory.
+
+## Getting started with the skill (Claude Code, Codex)
+
+`yarde skill install` symlinks this repository's `skill/` to the two paths below. Open a **new session** after installing so the skill is picked up.
+
+| Agent | Install path | How to call the skill by name |
+|---|---|---|
+| Claude Code | `~/.claude/skills/yarde` | `/yarde <request>` |
+| Codex | `~/.codex/skills/yarde` (under `CODEX_HOME` if it is set) | `$yarde <request>` |
+
+You can also just ask in plain language without the skill name. When the request is about a local database, queue, search engine or emulator, the agent picks the yarde skill.
+
+```text
+This project needs postgres and redis. Start them.
+/yarde add an opensearch instance on any free port.
+$yarde show me the status of the running services.
+/yarde how do I connect to mongodb?
+```
+
+The agent proceeds in this order.
+
+1. It checks the current state with `yarde status`, and runs `yarde init` if the container system is down.
+2. If the catalog has a template it uses `yarde add`; otherwise it reads the image's documentation and defines the service with `yarde new`.
+3. It shows the image and ports with `yarde lint` and `yarde up --dry-run`, then starts the service with `yarde up`.
+4. It reports the endpoint and the env file path with `yarde info`. Password values are not printed.
+5. It records which services the project uses with `yarde register`. After that, a single `yarde up-for <project>` starts them all.
+
+The agent runs `yarde reset` (deletes data volumes) and `yarde remove` only when the user explicitly asks for it.
+
+Checking and removing the installation:
+
+```sh
+yarde skill status
+yarde skill install --codex --copy   # install a copy instead of a symlink (run again after editing the skill)
+yarde skill uninstall                # removes only the links and copies yarde created
+```
+
+The snippet to put in a project repository's `CLAUDE.md` or `AGENTS.md` is in `docs/AGENT_CONTRACT.md`.
+
+## Using the CLI directly
+
+```sh
+yarde catalog                               # templates that ship with yarde
+yarde add postgres                          # create a service from a template (password generated automatically)
+yarde add pg-reports --from postgres --port auto:5432   # a second instance of the same template on a free port
+yarde up postgres                           # start and wait for health
+yarde info postgres                         # endpoint, connect hints, env file path (passwords masked)
+yarde status                                # state of every service
+```
+
+An image that is not in the catalog is defined with `yarde new`.
+
+```sh
+yarde new minio --image quay.io/minio/minio:<tag> \
+    --port auto:9000 --port auto:9001 --volume data:/data \
+    --env MINIO_ROOT_USER=admin --secret MINIO_ROOT_PASSWORD \
+    --args "server /data/store --console-address :9001" \
+    --health 'curl -sf http://127.0.0.1:9000/minio/health/live' \
+    --connect 'http://127.0.0.1:9001'
+yarde lint minio && yarde up --dry-run minio && yarde up minio
+```
+
+Register the services a project uses and you can start them in one command.
+
+```sh
+yarde register myapp --services "postgres redis" --dir "$PWD"
+yarde up-for myapp
+```
+
+For every command see `yarde --help`.
+
+## Where data lives
+
+| Path | Contents |
+|---|---|
+| `~/.yarde/services/<name>/service.conf` | Service definition (image, ports, volumes, health, connect hints) |
+| `~/.yarde/services/<name>/service.env` | Container environment variables and generated passwords (0600) |
+| `~/.yarde/projects/<project>.conf` | The services a project uses |
+| `~/.yarde/trash/` | Definitions moved away by `yarde remove`, and definitions that failed lint and were not added |
+
+Set `YARDE_HOME` to change the location. Data volumes are managed by the runtime and are named `yarde-<service>-<role>`.
+
+## service.conf
+
+Only lines of the form `KEY="value"`, `KEY='value'` or `KEY=<integer>` are allowed. Inside double quotes only `$SERVICE_DIR/` is expanded. A conf is sourced as bash, so yarde checks this grammar before sourcing and does not load a file that breaks it.
+
+| KEY | Meaning |
+|---|---|
+| `IMAGE` | Image (a pinned tag is required) |
+| `PORTS` | List of `HOST:CONTAINER`. Published on `BIND_ADDR` (default `127.0.0.1`) |
+| `DATA_VOLUMES` | List of `yarde-<service>-<role>:/path` |
+| `BIND_MOUNTS` | List of `$SERVICE_DIR/<dir>:/target[:ro]`. Directories only |
+| `MEMORY`, `CPUS`, `ARGS`, `ENTRYPOINT`, `RUN_AS` (`UID:GID`) | Run options |
+| `EXTRA_FLAGS` | Only `--ulimit`, `--workdir`, `--read-only`, `--platform`, `--arch`, `--shm-size`, `--init` are allowed |
+| `HEALTH_CMD`, `HEALTH_TIMEOUT` | Health command run inside the container. No password arguments |
+| `DEPENDS_ON` | Services to start first |
+| `CONNECT` | How to connect from the host, `'a; b'`. No passwords |
+| `SEC_WARN` | Known local-dev weaknesses, `'check: description; ...'`. Reported as warn by `yarde security` |
+| `DISABLED` | When set, `up` skips the service |
+
+`yarde up` does not start a service for which `yarde lint` reports a FAIL.
+
+## Using it alongside other container tools
+
+yarde only handles containers and volumes whose names start with `yarde-`, and the `yardenet` network. If another tool is using the same host port, `yarde up` does not create a container and tells you which process holds the port. In that case create the service on another port with `--port auto:<port>`.
+
+## Notes
+
+- Nothing starts automatically after a reboot. Run `yarde recover`.
+- `yarde reset <svc>` deletes the data volumes. There is no way to recover them.
+- `yarde up` reuses an existing container. After editing `service.conf`, run `yarde restart <svc>`.
+
+## Tests
+
+```sh
+tests/run.sh    # runs against stubs, no containers needed. The real ~/.yarde is not touched
+```
