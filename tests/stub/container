@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fake container runtime for tests. STUB_SYSTEM=up makes the system look running with two containers:
+# yarde-redis (ours) and devenv-redis (another tool's, which yarde must ignore).
+[ -z "${STUB_ARGS_LOG:-}" ] || echo "container $*" >> "$STUB_ARGS_LOG"
+case "$1 ${2:-}" in
+    "system status") [ "${STUB_SYSTEM:-down}" = up ]; exit $?;;
+    "list "*|"list ") [ "${STUB_SYSTEM:-down}" = up ] || exit 1
+        echo "yarde-redis"; echo "devenv-redis"; exit 0;;
+    "exec "*) [ -z "${STUB_EXEC_SLEEP:-}" ] || sleep "$STUB_EXEC_SLEEP"   # STUB_EXEC_SLEEP=N: probe hangs N s
+        [ "${STUB_EXEC_FAIL:-}" = "$2" ] && exit 1                          # STUB_EXEC_FAIL=<container>: probe fails
+        exit 0;;
+    "inspect "*) [ "$2" = yarde-redis ] || exit 1
+        [ -z "${STUB_INSPECT_JSON:-}" ] || printf '%s\n' "$STUB_INSPECT_JSON"; exit 0;;
+    "stats "*) echo '[{"id":"yarde-redis","memoryUsageBytes":1048576,"memoryLimitBytes":536870912,"cpuUsageUsec":5000,"numProcesses":4},{"id":"devenv-redis","memoryUsageBytes":2097152,"memoryLimitBytes":536870912}]'; exit 0;;
+    "--version "*) echo "container CLI version stub"; exit 0;;
+esac
+exit 0

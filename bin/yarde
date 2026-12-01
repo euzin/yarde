@@ -1,0 +1,725 @@
+#!/usr/bin/env bash
+# yarde — Your Agent-driven Runtime Dev Environment.
+# Sets up and manages container-based dev infrastructure (databases, queues, emulators, ...).
+# Services are declared under $YARDE_HOME/services/<name>/service.conf.
+# Runtime state comes from the container runtime only — yarde keeps no state files.
+set -euo pipefail
+
+resolve_self() {
+    local src="${BASH_SOURCE[0]}"
+    while [ -L "$src" ]; do
+        local dir; dir="$(cd -P "$(dirname "$src")" && pwd)"
+        src="$(readlink "$src")"
+        case "$src" in /*) ;; *) src="$dir/$src";; esac
+    done
+    cd -P "$(dirname "$src")/.." && pwd
+}
+YARDE_DIR="${YARDE_DIR:-$(resolve_self)}"
+YARDE_HOME="${YARDE_HOME:-$HOME/.yarde}"
+YARDE_RUNTIME="${YARDE_RUNTIME:-apple}"
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/names.sh"
+case "$YARDE_RUNTIME" in
+    # shellcheck disable=SC1091
+    apple) . "$YARDE_DIR/lib/runtime_apple.sh";;
+    *) echo "$LOG_TAG ERROR: unsupported YARDE_RUNTIME '$YARDE_RUNTIME' (available: apple)" >&2; exit 1;;
+esac
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/common.sh"
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/lint.sh"
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/security.sh"
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/catalog.sh"
+# shellcheck disable=SC1091
+. "$YARDE_DIR/lib/install.sh"
+
+usage() {
+    cat <<'EOF'
+yarde — container dev infrastructure, driven by an agent skill or by hand
+
+Define services:
+  yarde catalog [--json]         templates that ship with yarde
+  yarde add <name> [--from <template>] [--port HOST:CONTAINER|auto:CONTAINER]... [--dry-run]
+                                 create a service from a template; credentials are generated locally
+  yarde new <name> --image I [--port H:C|auto:C]... [--volume ROLE:/path]... [--env K=V]...
+            [--secret K[:LEN]]... [--health CMD] [--health-timeout S] [--connect HINTS]
+            [--memory 1g] [--cpus N] [--run-as UID:GID] [--args "..."] [--depends-on "a b"]
+                                 create a service for any image that is not in the catalog
+  yarde lint [<svc>...|all] [--json]
+                                 validate definitions (FAIL => exit 1; `up` refuses a FAILing service)
+  yarde ports [--json]           host ports declared by services, and who listens on them now
+  yarde remove <svc>             move a definition to trash/ (container must be gone; volumes untouched)
+
+Run services:
+  yarde init                     start the container system + create the network (idempotent)
+  yarde up [--dry-run] <svc>...|all
+                                 start service(s), resolving DEPENDS_ON, wait for health
+                                 (a failed service does not stop the others; exit 1 if any failed)
+  yarde down <svc>...|all        stop service(s) (container kept for fast restart)
+  yarde restart <svc>            stop+rm+run — picks up service.conf changes
+  yarde rm <svc>                 remove container (data volumes kept)
+  yarde reset <svc> [--yes]      DANGER: remove container AND its data volumes
+  yarde recover                  init + up all (use after reboot)
+  yarde status [--json] [--no-health]
+                                 table of all services: state, ports, health (probes run concurrently;
+                                 --no-health skips them and reports health as "unknown")
+  yarde stats [--json]           memory / CPU counters of running services
+  yarde logs [-f] [-n N] <svc>   show service logs (-n: last N lines)
+  yarde exec <svc> [cmd...]      exec into a service (default: sh)
+
+Projects and connection info:
+  yarde list                     services and registered projects
+  yarde info [--json] [--show-secrets] <svc|project>
+                                 ports, connect hints, env file path, env keys (credential values masked;
+                                 --show-secrets only on a terminal)
+  yarde info --env-file <svc>    print only the path of the service's env file
+  yarde register <project> --services "a b" [--runtime r] [--dir path] [--notes text] [--force]
+  yarde up-for [--dry-run] <project>
+                                 start every service a project needs, print endpoints
+
+Checks and host wiring:
+  yarde doctor                   environment health checks
+  yarde security [--json] [--static|--live]
+                                 security audit: config, secret exposure, live listeners (FAIL => exit 1)
+  yarde setup                    create the data directory and the ~/.local/bin/yarde symlink
+  yarde skill install|uninstall|status [--claude] [--codex] [--copy]
+                                 the agent skill for Claude Code and Codex (default: both)
+  yarde extension [install|uninstall|status]
+                                 Chrome side panel (extension/): status, memory/CPU, ports, connect hints,
+                                 up/down. install registers its native-messaging host (no listening socket)
+
+Data lives in $YARDE_HOME (default ~/.yarde). Ports are published on 127.0.0.1 only.
+Exit codes: 0 ok, 1 failure, 2 usage error.
+EOF
+}
+
+require_system() {
+    system_running || die "container system is not running. Run: yarde init"
+}
+
+expand_all() {
+    if [ "$1" = "all" ]; then all_services; else printf '%s\n' "$@"; fi
+}
+
+# ---------- commands ----------
+
+cmd_init() {
+    rt_available || die "$(rt_missing_hint)"
+    if system_running; then
+        log "container system: already running"
+    else
+        log "starting container system (first run downloads a Linux kernel image)"
+        rt_system_start
+    fi
+    ensure_network
+    log "init done. Try: yarde catalog"
+}
+
+# Refuse to start when a declared host port is already held (typically another stack running the
+# same service). Returns 1 without creating anything.
+ports_free() {
+    local svc="$1" p hp owner
+    if ! have_lsof; then
+        err "$svc: lsof not found ($LSOF_BIN); host port conflicts were NOT checked"
+        return 0
+    fi
+    for p in $PORTS; do
+        hp="${p%%:*}"
+        owner="$(port_owner "$hp")"
+        if [ -n "$owner" ]; then
+            err "$svc: host port $hp is held by $owner. Another stack may be running this service: stop it there, or re-create this one on another port (yarde add <name> --from <template> --port auto:${p#*:})"
+            return 1
+        fi
+    done
+    return 0
+}
+
+UP_VISITED=""
+up_one() {
+    local svc="$1"
+    case " $UP_VISITED " in *" $svc "*) return 0;; esac
+    UP_VISITED="$UP_VISITED $svc"
+    load_conf "$svc"
+    if [ -n "$DISABLED" ]; then
+        log "$svc: SKIPPED (disabled: $DISABLED)"
+        return 0
+    fi
+    lint_gate "$svc" || return 1
+    local dep deps="$DEPENDS_ON"
+    for dep in $deps; do up_one "$dep" || return 1; done
+    load_conf "$svc"
+    if [ "${DRY_RUN:-0}" = 1 ]; then
+        rt_build_run "$svc"
+        log "$svc: [dry-run] would run: $(rt_cmdline)"
+        return 0
+    fi
+    if is_running "$svc"; then
+        log "$svc: already running"
+        warn_drift "$svc"
+        return 0
+    fi
+    ports_free "$svc" || return 1
+    local dv
+    for dv in $DATA_VOLUMES; do ensure_volume "${dv%%:*}" || return 1; done
+    if container_exists "$svc"; then
+        log "$svc: starting existing container"
+        warn_drift "$svc"
+        rt_start "$(cname "$svc")" || return 1
+    else
+        log "$svc: creating and starting ($IMAGE)"
+        rt_build_run "$svc"
+        local rc=0
+        rt_run || rc=$?
+        if [ "$rc" = 124 ]; then
+            err "$svc: the runtime did not finish within ${YARDE_RUN_TIMEOUT:-900}s (image pull stalled? check the tag and the registry)"
+            return 1
+        elif [ "$rc" != 0 ]; then
+            err "$svc: the runtime could not create the container (see the message above; an unknown image tag shows up as 401/404)"
+            return 1
+        fi
+    fi
+    wait_healthy "$svc"
+}
+
+# Start every named service; one failure does not stop the rest. Returns 1 if any failed.
+# (Called in an || context errexit is off inside up_one, hence its explicit `|| return 1`s.)
+up_many() {
+    local svc failed=""
+    for svc in "$@"; do
+        up_one "$svc" || failed="$failed $svc"
+    done
+    [ -z "$failed" ] && return 0
+    err "failed to start:$failed (others were still attempted)"
+    return 1
+}
+
+# Strip --dry-run from the args; sets DRY_RUN and leaves the rest in ARGV_REST.
+parse_dry_run() {
+    DRY_RUN=0 ARGV_REST=()
+    local a
+    for a in "$@"; do
+        if [ "$a" = "--dry-run" ]; then DRY_RUN=1; else ARGV_REST+=("$a"); fi
+    done
+}
+
+cmd_up() {
+    parse_dry_run "$@"
+    set -- "${ARGV_REST[@]+"${ARGV_REST[@]}"}"
+    [ $# -ge 1 ] || usage_die "usage: yarde up [--dry-run] <svc>...|all"
+    if [ "$DRY_RUN" != 1 ]; then require_system; ensure_network; fi
+    # shellcheck disable=SC2046
+    up_many $(expand_all "$@") || exit 1
+}
+
+cmd_down() {
+    [ $# -ge 1 ] || usage_die "usage: yarde down <svc>...|all"
+    require_system
+    local svc
+    for svc in $(expand_all "$@"); do
+        load_conf "$svc"
+        if is_running "$svc"; then
+            log "$svc: stopping"
+            rt_stop "$(cname "$svc")"
+        else
+            log "$svc: not running"
+        fi
+    done
+}
+
+cmd_restart() {
+    [ $# -eq 1 ] || usage_die "usage: yarde restart <svc>"
+    require_system
+    local svc="$1"
+    load_conf "$svc"
+    remove_container "$svc" || true
+    UP_VISITED=""
+    up_one "$svc"
+}
+
+cmd_rm() {
+    [ $# -eq 1 ] || usage_die "usage: yarde rm <svc>"
+    require_system
+    local svc="$1"
+    load_conf "$svc"
+    if remove_container "$svc"; then
+        log "$svc: container removed (volumes kept)"
+    else
+        log "$svc: no container"
+    fi
+}
+
+cmd_reset() {
+    local yes=0 svc=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes) yes=1;;
+            -*) usage_die "unknown flag: $1";;
+            *) svc="$1";;
+        esac
+        shift
+    done
+    [ -n "$svc" ] || usage_die "usage: yarde reset <svc> [--yes]"
+    require_system
+    load_conf "$svc"
+    if [ "$yes" -ne 1 ]; then
+        printf '%s DANGER: this deletes ALL data for %s (volumes: %s). Continue? [y/N] ' \
+            "$LOG_TAG" "$svc" "${DATA_VOLUMES:-none}"
+        local ans; read -r ans
+        [ "$ans" = "y" ] || [ "$ans" = "Y" ] || die "aborted"
+    fi
+    remove_container "$svc" || true
+    local dv vol
+    for dv in $DATA_VOLUMES; do
+        vol="${dv%%:*}"
+        case "$vol" in "$YARDE_PREFIX"*) ;; *) err "$svc: volume $vol is not a yarde volume; skipped"; continue;; esac
+        if rt_volume_exists "$vol"; then
+            rt_volume_rm "$vol"
+            log "$svc: volume $vol deleted"
+        fi
+    done
+    log "$svc: reset complete"
+}
+
+# Health of a running service whose conf is loaded: "-" (no probe), "unknown" (--no-health),
+# "healthy" or "UNHEALTHY".
+status_health() {
+    if [ -z "$HEALTH_CMD" ]; then echo "-"
+    elif [ "$2" = 1 ]; then echo "unknown"
+    elif health_ok "$1" >/dev/null 2>&1; then echo "healthy"
+    else echo "UNHEALTHY"; fi
+}
+
+# One service's status row. cmd_status runs it in its own subshell, so load_conf is safe here.
+status_row() {
+    local svc="$1" json="$2" up="$3" no_health="$4" state health
+    if ! ( load_conf "$svc" ) >/dev/null 2>&1; then
+        if [ "$json" = 1 ]; then printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$svc" "invalid" "-" "" "" ""
+        else printf '%-14s %-9s %-28s %s\n' "$svc" "invalid" "-" "see: yarde lint $svc"; fi
+        return 0
+    fi
+    load_conf "$svc"
+    if [ "$up" = 0 ]; then
+        state="unknown"; health="unknown"
+    elif is_running "$svc"; then
+        state="running"; health="$(status_health "$svc" "$no_health")"
+    elif grep -qx "$(cname "$svc")" <<<"$ALL_NAMES"; then
+        state="stopped"; health="-"
+    elif [ -n "$DISABLED" ]; then
+        state="disabled"; health="-"
+    else
+        state="absent"; health="-"
+    fi
+    if [ "$json" = 1 ]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$svc" "$state" "$health" "$PORTS" "$IMAGE" "$CONNECT"
+    else
+        printf '%-14s %-9s %-28s %s\n' "$svc" "$state" "${PORTS:--}" "$health"
+    fi
+}
+
+cmd_status() {
+    local json=0 no_health=0 a
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1;;
+            --no-health) no_health=1;;
+            *) usage_die "usage: yarde status [--json] [--no-health]";;
+        esac
+    done
+    local up=1
+    if ! system_running; then
+        [ "$json" = 1 ] || require_system
+        up=0
+    fi
+    [ "$json" = 1 ] || printf '%-14s %-9s %-28s %s\n' "SERVICE" "STATE" "PORTS" "HEALTH"
+    ALL_NAMES=""
+    if [ "$up" = 1 ]; then RUNNING_NAMES="$(rt_running_names)"; RUNNING_CACHED=1; ALL_NAMES="$(rt_all_names)"; fi
+    # Health probes are independent and some take over a second (JVM clients), so every row is
+    # computed concurrently. Each job writes one short line (atomic), tagged with its position;
+    # sort restores the usual order.
+    local svc i=0
+    {
+        for svc in $(all_services); do
+            i=$((i + 1))
+            ( printf '%03d\t%s\n' "$i" "$(status_row "$svc" "$json" "$up" "$no_health")" ) &
+        done
+        wait
+    } | sort -n | cut -f2- | status_out "$json" "$up"
+}
+
+# Pass rows through for the human table; convert TSV rows to JSON for --json.
+status_out() {
+    if [ "$1" = 1 ]; then
+        python3 "$YARDE_DIR/lib/json_emit.py" status "$([ "$2" = 1 ] && echo up || echo down)"
+    else
+        cat
+    fi
+}
+
+cmd_stats() {
+    local json=0
+    case "${1:-}" in
+        --json) json=1;;
+        '') ;;
+        *) usage_die "usage: yarde stats [--json]";;
+    esac
+    local rows=""
+    system_running && rows="$(rt_stats "$YARDE_PREFIX")"
+    if [ "$json" = 1 ]; then
+        printf '%s\n' "$rows" | python3 "$YARDE_DIR/lib/json_emit.py" stats
+    else
+        printf '%-14s %-12s %-12s %s\n' "SERVICE" "MEM(MiB)" "LIMIT(MiB)" "PROCS"
+        [ -n "$rows" ] && awk -F'\t' '{printf "%-14s %-12s %-12s %s\n", $1, ($2==""?"-":int($2/1048576)), ($3==""?"-":int($3/1048576)), ($5==""?"-":$5)}' <<<"$rows"
+    fi
+    return 0
+}
+
+cmd_logs() {
+    local follow="" lines="" svc=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -f) follow="--follow";;
+            -n) [ $# -ge 2 ] || usage_die "usage: yarde logs [-f] [-n N] <svc>"
+                lines="$2"; shift;;
+            -*) usage_die "unknown flag: $1";;
+            *) [ -z "$svc" ] || usage_die "usage: yarde logs [-f] [-n N] <svc>"; svc="$1";;
+        esac
+        shift
+    done
+    [ -n "$svc" ] || usage_die "usage: yarde logs [-f] [-n N] <svc>"
+    case "$lines" in *[!0-9]*) usage_die "-n takes a number";; esac
+    require_system
+    load_conf "$svc"
+    local flags=()
+    [ -n "$follow" ] && flags+=("$follow")
+    [ -n "$lines" ] && flags+=(-n "$lines")
+    rt_logs "${flags[@]+"${flags[@]}"}" "$(cname "$svc")"
+}
+
+cmd_exec() {
+    [ $# -ge 1 ] || usage_die "usage: yarde exec <svc> [cmd...]"
+    require_system
+    local svc="$1"; shift
+    load_conf "$svc"
+    # Interactive on a terminal; with piped/redirected stdin pass it through (e.g. loading a dump).
+    local tty_flags=()
+    if [ -t 0 ]; then tty_flags=(-t -i); elif [ -p /dev/stdin ] || [ -f /dev/stdin ]; then tty_flags=(-i); fi
+    if [ $# -eq 0 ]; then
+        rt_exec "${tty_flags[@]+"${tty_flags[@]}"}" "$(cname "$svc")" sh
+    else
+        rt_exec "${tty_flags[@]+"${tty_flags[@]}"}" "$(cname "$svc")" "$@"
+    fi
+}
+
+cmd_list() {
+    echo "services:"
+    local svc
+    for svc in $(all_services); do
+        ( load_conf "$svc" 2>/dev/null && printf '  %-14s %s\n' "$svc" "$IMAGE" ) \
+            || printf '  %-14s %s\n' "$svc" "(invalid: yarde lint $svc)"
+    done
+    echo "projects:"
+    local proj
+    for proj in $(all_projects); do
+        load_project "$proj"
+        printf '  %-32s services: %s\n' "$proj" "${SERVICES:--}"
+    done
+}
+
+cmd_up_for() {
+    parse_dry_run "$@"
+    set -- "${ARGV_REST[@]+"${ARGV_REST[@]}"}"
+    [ $# -eq 1 ] || usage_die "usage: yarde up-for [--dry-run] <project>"
+    if [ "$DRY_RUN" != 1 ]; then require_system; ensure_network; fi
+    local proj="$1"
+    load_project "$proj"
+    [ -n "$SERVICES" ] || die "$proj: no SERVICES declared in projects/$proj.conf"
+    local services="$SERVICES" notes="$NOTES" runtime="$RUNTIME"
+    log "$proj: starting services: $services"
+    local svc
+    # shellcheck disable=SC2086
+    up_many $services || die "$proj: not all services are up"
+    [ "$DRY_RUN" = 1 ] && return 0
+    echo
+    log "$proj: all services up"
+    [ -n "$runtime" ] && log "runtime: $runtime"
+    [ -n "$notes" ] && log "notes: $notes"
+    for svc in $services; do print_service_info "$svc" ""; done
+}
+
+# print_service_info <svc> <show|""> — credential values are masked unless "show".
+print_service_info() {
+    local svc="$1" p
+    load_conf "$svc"
+    echo "--- $svc ---"
+    echo "image: $IMAGE"
+    if [ -n "$PORTS" ]; then
+        printf 'endpoints:'
+        for p in $PORTS; do printf ' 127.0.0.1:%s' "${p%%:*}"; done
+        echo
+    fi
+    [ -n "$CONNECT" ] && echo "connect: $CONNECT"
+    if [ -n "$ENV_FILE" ]; then
+        echo "env file: $ENV_FILE"
+        python3 "$YARDE_DIR/lib/json_emit.py" env "$ENV_FILE" "$2"
+    fi
+    return 0
+}
+
+info_json() {
+    local name="$1" svc
+    {
+        if project_defined "$name"; then
+            load_project "$name"
+            printf 'P\t%s\t%s\t%s\t%s\t%s\n' "$name" "$PROJECT_DIR" "$RUNTIME" "$NOTES" "$SERVICES"
+            for svc in $SERVICES; do info_json_row "$svc"; done
+        else
+            info_json_row "$name"
+        fi
+    } | python3 "$YARDE_DIR/lib/json_emit.py" info
+}
+
+info_json_row() {
+    load_conf "$1"
+    printf 'S\t%s\t%s\t%s\t%s\t%s\n' "$1" "$IMAGE" "$PORTS" "$ENV_FILE" "$CONNECT"
+}
+
+cmd_info() {
+    local u='usage: yarde info [--json] [--show-secrets] <svc|project>  |  yarde info --env-file <svc>'
+    local json=0 show="" envfile=0 args=() a
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1;;
+            --show-secrets) show="show";;
+            --env-file) envfile=1;;
+            -*) usage_die "$u";;
+            *) args+=("$a");;
+        esac
+    done
+    set -- "${args[@]+"${args[@]}"}"
+    [ $# -eq 1 ] || usage_die "$u"
+    local name="$1"
+    if [ "$envfile" = 1 ]; then
+        load_conf "$name"
+        [ -n "$ENV_FILE" ] || die "$name has no env file"
+        echo "$ENV_FILE"
+        return 0
+    fi
+    if [ -n "$show" ]; then
+        [ "$json" = 0 ] && [ -t 1 ] || die "--show-secrets prints credentials and only works on a terminal (apps should read the file from: yarde info --env-file <svc>)"
+    fi
+    if [ "$json" = 1 ]; then
+        service_defined "$name" || project_defined "$name" || die "unknown service or project: $name"
+        info_json "$name"
+    elif service_defined "$name"; then
+        print_service_info "$name" "$show"
+    elif project_defined "$name"; then
+        load_project "$name"
+        echo "--- project: $name ---"
+        echo "dir: ${PROJECT_DIR:--}"
+        echo "services: ${SERVICES:--}"
+        echo "runtime: ${RUNTIME:--}"
+        [ -n "$NOTES" ] && echo "notes: $NOTES"
+        local svc
+        for svc in $SERVICES; do print_service_info "$svc" "$show"; done
+    else
+        die "unknown service or project: $name"
+    fi
+}
+
+cmd_register() {
+    local u='usage: yarde register <project> --services "a b" [--runtime r] [--dir path] [--notes text] [--force]'
+    [ $# -ge 1 ] || usage_die "$u"
+    local proj="$1"; shift
+    local services="" runtime="" dir="" notes="" force=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force) force=1; shift; continue;;
+            --services|--runtime|--dir|--notes) [ $# -ge 2 ] || usage_die "$1 needs a value";;
+            *) usage_die "unknown flag: $1";;
+        esac
+        case "$1" in
+            --services) services="$2";;
+            --runtime) runtime="$2";;
+            --dir) dir="$2";;
+            --notes) notes="$2";;
+        esac
+        shift 2
+    done
+    # The conf is written as KEY="value" and later sourced by load_project, so the name must stay
+    # inside projects/ and no value may break out of the double quotes or trigger an expansion.
+    case "$proj" in
+        ''|.*|*[!A-Za-z0-9._-]*) usage_die "invalid project name '$proj' (allowed: A-Z a-z 0-9 . _ -, not starting with .)";;
+    esac
+    [ -n "$services" ] || usage_die "--services is required"
+    [ -n "$dir" ] || dir="$PWD"
+    local v
+    for v in "$services" "$runtime" "$dir" "$notes"; do
+        case "$v" in
+            *'"'*|*'$'*|*'`'*|*'\'*|*$'\n'*) usage_die "values must not contain \" \$ \` \\ or newlines";;
+        esac
+    done
+    local svc
+    for svc in $services; do
+        service_defined "$svc" || die "unknown service: $svc (see: yarde list)"
+    done
+    ensure_home
+    local f="$YARDE_HOME/projects/$proj.conf"
+    if [ -e "$f" ] && [ "$force" != 1 ]; then
+        die "$proj is already registered (projects/$proj.conf) — pass --force to overwrite"
+    fi
+    {
+        echo "PROJECT_DIR=\"$dir\""
+        echo "SERVICES=\"$services\""
+        echo "RUNTIME=\"$runtime\""
+        echo "NOTES=\"$notes\""
+    } > "$f"
+    log "registered: $f"
+}
+
+# Static checks on services/ and projects/ — need no running container system.
+doctor_config() {
+    local svc proj rows nfail
+    rows="$(for svc in $(all_services); do lint_service "$svc"; done)"
+    nfail="$(count_rows FAIL "$rows")"
+    if [ "$nfail" = 0 ]; then
+        echo "ok    lint: $(all_services | wc -l | tr -d ' ') service definition(s), no FAIL"
+    else
+        echo "FAIL  lint: $nfail FAIL row(s) -> yarde lint"; fail=1
+    fi
+    for proj in $(all_projects); do
+        if ! ( load_project "$proj" ) >/dev/null 2>&1; then
+            echo "FAIL  project $proj: conf is not loadable"; fail=1; continue
+        fi
+        load_project "$proj"
+        [ -n "$PROJECT_DIR" ] && [ ! -d "$PROJECT_DIR" ] \
+            && echo "warn  project $proj: PROJECT_DIR does not exist ($PROJECT_DIR)"
+        for svc in $SERVICES; do
+            service_defined "$svc" || { echo "FAIL  project $proj: unknown service '$svc'"; fail=1; }
+        done
+        case "$NOTES" in
+            *@localhost*|*//localhost*) echo "warn  project $proj: NOTES use localhost (prefer 127.0.0.1)";;
+        esac
+    done
+}
+
+cmd_doctor() {
+    local fail=0 up=0
+    echo "yarde doctor ($(rt_name))"
+    if rt_available; then
+        echo "ok    runtime binary: $(rt_version)"
+    else
+        echo "FAIL  $(rt_missing_hint)"; fail=1
+    fi
+    if system_running; then
+        up=1
+        echo "ok    container system: running"
+        if rt_network_exists "$NETWORK"; then
+            echo "ok    network $NETWORK exists"
+        else
+            echo "warn  network $NETWORK missing -> run: yarde init"
+        fi
+    else
+        echo "FAIL  container system: not running -> run: yarde init"; fail=1
+    fi
+    if [ -d "$YARDE_HOME" ]; then
+        echo "ok    data directory: $YARDE_HOME"
+    else
+        echo "warn  data directory $YARDE_HOME missing -> run: yarde setup"
+    fi
+    have_lsof || echo "warn  lsof not found ($LSOF_BIN): port conflicts are not checked"
+    local svc p hostport owner foreign
+    for svc in $(all_services); do
+        ( load_conf "$svc" ) >/dev/null 2>&1 || continue
+        load_conf "$svc"
+        [ -n "$DISABLED" ] && continue
+        for p in $PORTS; do
+            hostport="${p%%:*}"
+            owner="$(port_owner "$hostport")"
+            if [ -n "$owner" ] && { [ "$up" = 0 ] || ! is_running "$svc"; }; then
+                echo "warn  port $hostport ($svc) is held by $owner but $svc is not running here (another stack?)"
+            fi
+        done
+        if [ "$up" = 1 ] && conf_drifted "$svc"; then
+            echo "warn  $svc: service.conf changed since its container was created -> yarde restart $svc"
+        fi
+    done
+    if [ "$up" = 1 ]; then
+        foreign="$(rt_running_names | grep -v "^$YARDE_PREFIX" | paste -sd' ' - || true)"
+        [ -n "$foreign" ] && echo "note  running containers not managed by yarde: $foreign"
+    fi
+    doctor_config
+    echo "ok    disk free on /: $(df -h / | awk 'NR==2 {print $4}')"
+    if links_to "$HOME/.local/bin/yarde" "$YARDE_DIR/bin/yarde"; then
+        echo "ok    PATH symlink: ~/.local/bin/yarde"
+    else
+        echo "warn  no ~/.local/bin/yarde symlink to this checkout -> yarde setup"
+    fi
+    echo "note  containers do NOT auto-start after reboot: run 'yarde recover'"
+    exit "$fail"
+}
+
+# Security audit. Rows come from lib/security.sh; secret values are never printed.
+cmd_security() {
+    local json=0 do_static=0 do_live=0 a rows
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1;;
+            --static) do_static=1;;
+            --live) do_live=1;;
+            *) usage_die "usage: yarde security [--json] [--static|--live]";;
+        esac
+    done
+    if [ "$do_static$do_live" = 00 ]; then do_static=1; do_live=1; fi
+    rows="$({ [ "$do_static" = 1 ] && sec_static; [ "$do_live" = 1 ] && sec_live; true; })"
+    if [ "$json" = 1 ]; then
+        printf '%s\n' "$rows" | python3 "$YARDE_DIR/lib/json_emit.py" security
+    else
+        echo "yarde security"
+        print_rows "security" "$rows"
+    fi
+    [ "$(count_rows FAIL "$rows")" = 0 ]
+}
+
+cmd_recover() {
+    [ $# -eq 0 ] || usage_die "usage: yarde recover"
+    cmd_init
+    [ -n "$(all_services)" ] || { log "no services defined yet (see: yarde catalog)"; return 0; }
+    cmd_up all
+}
+
+# ---------- dispatch ----------
+
+[ $# -ge 1 ] || { usage; exit 2; }
+cmd="$1"; shift
+case "$cmd" in
+    catalog) cmd_catalog "$@";;
+    add) cmd_add "$@";;
+    new) cmd_new "$@";;
+    lint) cmd_lint "$@";;
+    ports) cmd_ports "$@";;
+    remove) cmd_remove "$@";;
+    init) cmd_init "$@";;
+    up) cmd_up "$@";;
+    down) cmd_down "$@";;
+    restart) cmd_restart "$@";;
+    rm) cmd_rm "$@";;
+    reset) cmd_reset "$@";;
+    recover) cmd_recover "$@";;
+    status) cmd_status "$@";;
+    stats) cmd_stats "$@";;
+    logs) cmd_logs "$@";;
+    exec) cmd_exec "$@";;
+    list) cmd_list "$@";;
+    up-for) cmd_up_for "$@";;
+    info) cmd_info "$@";;
+    register) cmd_register "$@";;
+    doctor) cmd_doctor "$@";;
+    security) cmd_security "$@";;
+    setup) cmd_setup "$@";;
+    skill) cmd_skill "$@";;
+    extension) cmd_extension "$@";;
+    help|-h|--help) usage;;
+    *) usage; exit 2;;
+esac

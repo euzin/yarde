@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "yarde 컨테이너 상태",
+  "description": "yarde 서비스의 상태·메모리·CPU·포트·접속 방법을 보고 올리고 내린다 (로컬 전용, native messaging).",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuz6qGXJM8hEfb4yxRFqHExQ//zFHQeRmIFnLhNUMK4084UBc7SToeWHzkR4w26arU6hu7jW6BUTymAJCwzoJQRVh+2DU8Mp7/JR247A1uyrBUiYMQhLES9Ie5Y0JLlNIJnGB+k2yI31pq14YNk7eqGILlx6lJbpVYrsnsNDt8I2sgQ1LSkUL+gH/NTbuqwR4Yvs2331kuGk/trfYkYpFvP78Hwc1SEqnflhkWHJIGUkWWeG92id50NgZsvU/tNGA80PkeFUJDo1ATlsug6E3BdRV0UCi2QvFARZ++O3Oluq9bQZPxnu0YiIf4FgDu+2Zgw1Mjp6A9zhkqgaJKYYF/wIDAQAB",
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "yarde 컨테이너 상태 (우측 패널 열기)",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "sidePanel",
+    "storage"
+  ]
+}

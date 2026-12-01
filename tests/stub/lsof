@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake lsof for tests (opens no sockets). STUB_LSOF_ADDR=<addr> (e.g. "*" or "127.0.0.1") makes any
+# `-iTCP:<port>` query report one LISTEN socket on that address; unset => no listeners.
+[ -n "${STUB_LSOF_ADDR:-}" ] || exit 1
+port=""
+for a in "$@"; do
+    case "$a" in -iTCP:*) port="${a#-iTCP:}";; esac
+done
+echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
+echo "stub 1 tester 3u IPv4 0x0 0t0 TCP ${STUB_LSOF_ADDR}:${port} (LISTEN)"

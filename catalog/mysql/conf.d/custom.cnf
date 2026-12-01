@@ -1,0 +1,2 @@
+[mysqld]
+# Server overrides for this service. After editing: yarde restart <service>
