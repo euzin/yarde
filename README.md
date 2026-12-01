@@ -26,7 +26,45 @@ yarde extension install    # Chrome native messaging host 등록 (선택)
 
 Chrome 확장 setup :  `chrome://extensions` → 개발자 모드 → "압축해제된 확장 프로그램을 로드합니다" → 이 저장소의 `extension/` 디렉터리를 선택.
 
-## 사용
+## 스킬로 시작하기 (Claude Code, Codex)
+
+`yarde skill install`은 이 저장소의 `skill/`을 아래 두 경로에 심링크한다. 설치 후 **새 세션**을 열어야 스킬이 인식된다.
+
+| 에이전트 | 설치 경로 | 스킬을 지정해 부르는 방법 |
+|---|---|---|
+| Claude Code | `~/.claude/skills/yarde` | `/yarde <요청>` |
+| Codex | `~/.codex/skills/yarde` (`CODEX_HOME`이 있으면 그 아래) | `$yarde <요청>` |
+
+스킬 이름을 붙이지 않고 평소처럼 말해도 된다. 요청이 로컬 DB·큐·검색·에뮬레이터에 관한 것이면 에이전트가 yarde 스킬을 골라 쓴다.
+
+```text
+이 프로젝트에 postgres랑 redis가 필요해. 띄워 줘.
+/yarde opensearch 하나 추가해 줘. 포트는 비어 있는 걸로.
+$yarde 지금 떠 있는 서비스 상태 알려 줘.
+/yarde mongodb 접속 정보 알려 줘.
+```
+
+에이전트는 다음 순서로 진행한다.
+
+1. `yarde status`로 현재 상태를 확인하고, container system이 꺼져 있으면 `yarde init`을 실행한다.
+2. 카탈로그에 템플릿이 있으면 `yarde add`, 없으면 이미지 문서를 보고 `yarde new`로 서비스를 정의한다.
+3. `yarde lint`와 `yarde up --dry-run`으로 이미지와 포트를 보여 준 뒤 `yarde up`으로 기동한다.
+4. `yarde info`로 엔드포인트와 env 파일 경로를 알려 준다. 비밀번호 값은 출력하지 않는다.
+5. `yarde register`로 프로젝트가 쓰는 서비스를 기록한다. 이후에는 `yarde up-for <project>` 한 번으로 올린다.
+
+에이전트는 `yarde reset`(데이터 볼륨 삭제)과 `yarde remove`를 사용자가 명시적으로 요청할 때만 실행한다.
+
+설치 상태 확인과 제거:
+
+```sh
+yarde skill status
+yarde skill install --codex --copy   # 심링크 대신 복사본으로 설치 (스킬을 고치면 다시 실행)
+yarde skill uninstall                # yarde가 만든 링크·복사본만 제거
+```
+
+프로젝트 저장소의 `CLAUDE.md`나 `AGENTS.md`에 넣을 안내 문구는 `docs/AGENT_CONTRACT.md`에 있다.
+
+## CLI로 직접 사용
 
 ```sh
 yarde catalog                               # 제공 템플릿
