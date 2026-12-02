@@ -17,7 +17,7 @@ Claude Code와 Codex에서 스킬로 대화하며 서비스를 추가·기동하
 요구 사항: macOS, [Apple Container](https://github.com/apple/container), bash, python3.
 
 ```sh
-git clone <this repo> && cd yarde
+git clone https://github.com/euzin/yarde.git && cd yarde
 bin/yarde setup            # ~/.yarde 생성, ~/.local/bin/yarde 심링크
 yarde init                 # container system 시작, 네트워크 생성
 yarde skill install        # Claude Code, Codex 스킬 설치 (--claude / --codex 로 한쪽만)
@@ -143,6 +143,22 @@ yarde는 이름이 `yarde-`로 시작하는 컨테이너와 볼륨, `yardenet` �
 tests/run.sh    # 컨테이너 없이 스텁으로 실행. 실제 ~/.yarde는 건드리지 않는다
 ```
 
+## 보안
+
+yarde는 개발자 한 명이 쓰는 로컬 개발 장비용이다. 운영 데이터나 실제 자격증명을 넣는 용도가 아니다.
+
+- 카탈로그의 Redis, Kafka, OpenSearch, LocalStack, Prometheus 템플릿은 인증 없이 뜬다. `127.0.0.1` 게시는 외부 네트워크의 접근만 막는다. 같은 장비의 다른 프로세스·계정과, 브라우저로 방문한 웹페이지가 보내는 요청은 이 포트에 닿는다.
+- 모든 서비스는 `yardenet` 네트워크 하나를 같이 쓴다. `yarde new`에는 출처를 아는 이미지만 쓴다.
+- `yarde security`는 설정, env 파일 권한, 실제 리스너 주소를 점검한다. FAIL이 있으면 exit 1.
+- 런타임의 inspect 명령은 컨테이너 env를 평문으로 출력한다. 그 출력을 공유하지 않는다.
+- `yarde remove`는 정의를 `service.env`와 함께 `~/.yarde/trash/`로 옮기고 지우지 않는다. 필요 없어지면 직접 지운다.
+
+취약점은 공개 이슈로 올리지 말고 GitHub 저장소 Security 탭의 "Report a vulnerability"로 알려 주기 바란다.
+
+## 라이선스
+
+MIT. [LICENSE](LICENSE) 참고.
+
 ---
 
 # yarde (English)
@@ -164,7 +180,7 @@ Runtime calls: `lib/runtime_apple.sh`
 Requirements: macOS, [Apple Container](https://github.com/apple/container), bash, python3.
 
 ```sh
-git clone <this repo> && cd yarde
+git clone https://github.com/euzin/yarde.git && cd yarde
 bin/yarde setup            # create ~/.yarde and the ~/.local/bin/yarde symlink
 yarde init                 # start the container system, create the network
 yarde skill install        # install the Claude Code and Codex skill (--claude / --codex for one only)
@@ -289,3 +305,19 @@ yarde only handles containers and volumes whose names start with `yarde-`, and t
 ```sh
 tests/run.sh    # runs against stubs, no containers needed. The real ~/.yarde is not touched
 ```
+
+## Security
+
+yarde is for a single developer's local machine. It is not meant to hold production data or real credentials.
+
+- The Redis, Kafka, OpenSearch, LocalStack and Prometheus templates start without authentication. Publishing on `127.0.0.1` only keeps the outside network away: other processes and accounts on the same machine, and requests sent by web pages you visit in a browser, still reach these ports.
+- All services share the single `yardenet` network. Use `yarde new` only with images whose origin you know.
+- `yarde security` checks the configuration, env file permissions and the addresses actually listened on. It exits 1 on any FAIL.
+- The runtime's inspect command prints container env in plaintext. Do not share that output.
+- `yarde remove` moves a definition, `service.env` included, to `~/.yarde/trash/` and deletes nothing. Delete it yourself when it is no longer needed.
+
+Please report vulnerabilities through "Report a vulnerability" on the repository's Security tab rather than a public issue.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
