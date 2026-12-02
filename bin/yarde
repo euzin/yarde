@@ -273,7 +273,7 @@ cmd_reset() {
     local dv vol
     for dv in $DATA_VOLUMES; do
         vol="${dv%%:*}"
-        case "$vol" in "$YARDE_PREFIX"*) ;; *) err "$svc: volume $vol is not a yarde volume; skipped"; continue;; esac
+        own_volume "$svc" "$vol" || { err "$svc: volume $vol is not this service's volume (${YARDE_PREFIX}${svc}-<role>); skipped"; continue; }
         if rt_volume_exists "$vol"; then
             rt_volume_rm "$vol"
             log "$svc: volume $vol deleted"
@@ -549,9 +549,7 @@ cmd_register() {
     done
     # The conf is written as KEY="value" and later sourced by load_project, so the name must stay
     # inside projects/ and no value may break out of the double quotes or trigger an expansion.
-    case "$proj" in
-        ''|.*|*[!A-Za-z0-9._-]*) usage_die "invalid project name '$proj' (allowed: A-Z a-z 0-9 . _ -, not starting with .)";;
-    esac
+    valid_project_name "$proj" || usage_die "invalid project name '$proj' (allowed: A-Z a-z 0-9 . _ -, not starting with .)"
     [ -n "$services" ] || usage_die "--services is required"
     [ -n "$dir" ] || dir="$PWD"
     local v

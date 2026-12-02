@@ -29,14 +29,40 @@ all_services() {
     return 0
 }
 
-project_defined() { [ -f "$YARDE_HOME/projects/$1.conf" ]; }
+# Project names become a file name under projects/, so they may not hold a path separator.
+valid_project_name() { case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1;; esac; return 0; }
+
+project_defined() { valid_project_name "$1" && [ -f "$YARDE_HOME/projects/$1.conf" ]; }
 
 all_projects() {
-    local f
+    local f n
     for f in "$YARDE_HOME"/projects/*.conf; do
-        [ -f "$f" ] && basename "$f" .conf
+        n="$(basename "$f" .conf)"
+        [ -f "$f" ] && valid_project_name "$n" && echo "$n"
     done
     return 0
+}
+
+# True for 127.0.0.0/8 and ::1 only. A prefix match is not enough: the address goes into a
+# publish spec, so it must be nothing but the address.
+is_loopback_addr() {
+    local re='^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'
+    [[ "$1" =~ $re ]] || [ "$1" = "::1" ]
+}
+
+# Split a conf value into the array WORDS on blanks WITHOUT pathname expansion: a `*` in ARGS or
+# EXTRA_FLAGS must reach the runtime as written, not as the file names of the current directory.
+split_words() {
+    WORDS=()
+    [ -n "$1" ] || return 0
+    IFS=$' \t' read -r -a WORDS <<<"$1" || true
+}
+
+# True when volume $2 belongs to service $1 (yarde-<service>-<role>).
+own_volume() {
+    case "$2" in *[!A-Za-z0-9_.-]*) return 1;; esac
+    case "$2" in "$YARDE_PREFIX$1"-?*) return 0;; esac
+    return 1
 }
 
 CONF_KEYS="IMAGE PORTS BIND_ADDR DATA_VOLUMES BIND_MOUNTS MEMORY CPUS ARGS ENTRYPOINT EXTRA_FLAGS RUN_AS HEALTH_CMD HEALTH_TIMEOUT DEPENDS_ON DISABLED CONNECT SEC_WARN"

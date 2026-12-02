@@ -115,8 +115,8 @@ yarde up-for myapp
 |---|---|
 | `IMAGE` | 이미지 (태그 고정 필수) |
 | `PORTS` | `HOST:CONTAINER` 목록. `BIND_ADDR`(기본 `127.0.0.1`)에 게시 |
-| `DATA_VOLUMES` | `yarde-<service>-<role>:/path` 목록 |
-| `BIND_MOUNTS` | `$SERVICE_DIR/<dir>:/target[:ro]` 목록. 디렉터리만 가능 |
+| `DATA_VOLUMES` | `yarde-<service>-<role>:/path` 목록. 다른 서비스의 볼륨 이름은 lint FAIL |
+| `BIND_MOUNTS` | `$SERVICE_DIR/<dir>:/target[:ro]` 목록. 디렉터리만 가능. `,`가 들어간 항목과 서비스 디렉터리 밖을 가리키는 심링크는 lint FAIL |
 | `MEMORY`, `CPUS`, `ARGS`, `ENTRYPOINT`, `RUN_AS`(`UID:GID`) | 실행 옵션 |
 | `EXTRA_FLAGS` | `--ulimit`, `--workdir`, `--read-only`, `--platform`, `--arch`, `--shm-size`, `--init`만 허용 |
 | `HEALTH_CMD`, `HEALTH_TIMEOUT` | 컨테이너 안에서 실행하는 health 명령. 비밀번호 인자 금지 |
@@ -262,8 +262,8 @@ Only lines of the form `KEY="value"`, `KEY='value'` or `KEY=<integer>` are allow
 |---|---|
 | `IMAGE` | Image (a pinned tag is required) |
 | `PORTS` | List of `HOST:CONTAINER`. Published on `BIND_ADDR` (default `127.0.0.1`) |
-| `DATA_VOLUMES` | List of `yarde-<service>-<role>:/path` |
-| `BIND_MOUNTS` | List of `$SERVICE_DIR/<dir>:/target[:ro]`. Directories only |
+| `DATA_VOLUMES` | List of `yarde-<service>-<role>:/path`. Another service's volume name is a lint FAIL |
+| `BIND_MOUNTS` | List of `$SERVICE_DIR/<dir>:/target[:ro]`. Directories only. An entry containing `,` or a symlink that leaves the service directory is a lint FAIL |
 | `MEMORY`, `CPUS`, `ARGS`, `ENTRYPOINT`, `RUN_AS` (`UID:GID`) | Run options |
 | `EXTRA_FLAGS` | Only `--ulimit`, `--workdir`, `--read-only`, `--platform`, `--arch`, `--shm-size`, `--init` are allowed |
 | `HEALTH_CMD`, `HEALTH_TIMEOUT` | Health command run inside the container. No password arguments |

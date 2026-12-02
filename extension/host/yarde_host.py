@@ -303,6 +303,7 @@ def main():
             break
         if not isinstance(req, dict):
             break
+        actions[:] = [a for a in actions if a.is_alive()]   # the panel sends watch/pause for hours
         t = threading.Thread(target=handle, args=(req,))
         t.start()
         actions.append(t)

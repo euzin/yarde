@@ -48,15 +48,11 @@ rt_build_run() {
     [ -n "$ENV_FILE" ] && RUN_FLAGS+=(--env-file "$ENV_FILE")
     [ -n "$ENTRYPOINT" ] && RUN_FLAGS+=(--entrypoint "$ENTRYPOINT")
     [ -n "$RUN_AS" ] && RUN_FLAGS+=(--uid "${RUN_AS%%:*}" --gid "${RUN_AS#*:}")
-    if [ -n "$EXTRA_FLAGS" ]; then
-        # shellcheck disable=SC2206
-        RUN_FLAGS+=($EXTRA_FLAGS)
-    fi
+    split_words "$EXTRA_FLAGS"
+    RUN_FLAGS+=("${WORDS[@]+"${WORDS[@]}"}")
     RUN_FLAGS+=("$IMAGE")
-    if [ -n "$ARGS" ]; then
-        # shellcheck disable=SC2206
-        RUN_FLAGS+=($ARGS)
-    fi
+    split_words "$ARGS"
+    RUN_FLAGS+=("${WORDS[@]+"${WORDS[@]}"}")
     CONF_HASH="$(printf '%s\n' "${RUN_FLAGS[@]}" | cksum | awk '{print $1}')"
     RUN_FLAGS=("${RUN_FLAGS[@]:0:2}" -l "$CONF_LABEL=$CONF_HASH" "${RUN_FLAGS[@]:2}")
 }

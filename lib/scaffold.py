@@ -27,6 +27,9 @@ ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 ROLE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 SECRET_MARK = "# yarde:secret"
+SECRET_KEY = re.compile(r"PASS|PWD|SECRET|TOKEN|AUTH|CREDENTIAL|KEY|DSN", re.I)
+SECRET_VALUE = re.compile(r"://[^/@\s:]*:[^/@\s]+@")
+SECRET_MIN, SECRET_MAX = 16, 128
 
 
 def die(msg):
@@ -191,11 +194,18 @@ def cmd_new(a):
         if not sep or not ENV_KEY.match(k) or "\n" in v or k in seen:
             die("--env takes KEY=VALUE, once per key (got '%s')" % kv.split("=")[0])
         seen.add(k)
+        if SECRET_KEY.search(k) or SECRET_VALUE.search(v):
+            # Typed on a command line, the value is already in the shell history and the process list.
+            sys.stderr.write("[yarde] warn: --env %s looks like a credential and its value was given on the command "
+                             "line; use --secret %s so yarde generates it\n" % (k, k))
+            env.append(SECRET_MARK)
         env.append("%s=%s" % (k, v))
     for spec in a.secret:
         k, _, n = spec.partition(":")
         if not ENV_KEY.match(k) or (n and not n.isdigit()) or k in seen:
             die("--secret takes KEY or KEY:LENGTH, once per key (got '%s')" % spec)
+        if n and not SECRET_MIN <= int(n) <= SECRET_MAX:
+            die("--secret %s: LENGTH must be %d..%d" % (k, SECRET_MIN, SECRET_MAX))
         seen.add(k)
         env += [SECRET_MARK, "%s=%s" % (k, random_text(int(n) if n else 24))]
 

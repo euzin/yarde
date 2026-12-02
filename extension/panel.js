@@ -6,6 +6,13 @@ const STATE_LABEL = { running: "실행 중", stopped: "중지됨", absent: "미�
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+// A connect hint is opened in a tab only when it points at this machine; anything else is copy-only.
+const loopbackUrl = c => {
+  try {
+    const u = new URL(c.split(" ")[0]);
+    return (u.protocol === "http:" || u.protocol === "https:") && (u.hostname === "127.0.0.1" || u.hostname === "[::1]");
+  } catch (e) { return false; }
+};
 const bytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.round(b / 1048576) + " MB";
 
 let port = null, nextId = 1, confirmDown = null, toastTimer = null, retryTimer = null;
@@ -142,7 +149,7 @@ function serviceCard(s) {
   if (s.connect.length) {
     detail.append(el("span", "gap"), el("span", "label", "접속"));
     s.connect.forEach(c => {
-      const isUrl = /^https?:\/\//.test(c);
+      const isUrl = loopbackUrl(c);
       const chip = el("button", "chip" + (isUrl ? " link" : ""), c);
       chip.title = isUrl ? "새 탭에서 열기" : "클릭하면 복사";
       chip.addEventListener("click", () => {

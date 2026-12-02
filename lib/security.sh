@@ -94,10 +94,11 @@ sec_service_static() {
 
     # ports-bind: every port is published on BIND_ADDR
     if [ -n "$PORTS" ]; then
-        case "$BIND_ADDR" in
-            127.*|::1) sec_emit ok ports-bind "$svc" "ports publish on $BIND_ADDR (loopback)";;
-            *) sec_emit FAIL ports-bind "$svc" "BIND_ADDR=$BIND_ADDR publishes ports beyond loopback (expected 127.0.0.1)";;
-        esac
+        if is_loopback_addr "$BIND_ADDR"; then
+            sec_emit ok ports-bind "$svc" "ports publish on $BIND_ADDR (loopback)"
+        else
+            sec_emit FAIL ports-bind "$svc" "BIND_ADDR=$BIND_ADDR publishes ports beyond loopback (expected 127.0.0.1)"
+        fi
     fi
     return 0
 }
@@ -119,6 +120,13 @@ sec_home_static() {
         && [ -n "$(git -C "$YARDE_HOME" ls-files -- 'services/*/service.env' 2>/dev/null)" ]; then
         sec_emit FAIL gitignore YARDE_HOME "service.env files are tracked by git"
     fi
+    # `remove` and a rejected `add` move the whole definition to trash/, env file included, and the
+    # data volumes (which still accept those passwords) are kept. Count only; yarde deletes nothing.
+    local f n=0
+    for f in "$YARDE_HOME"/trash/*/service.env; do
+        [ -f "$f" ] && n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] && sec_emit note trash-cred YARDE_HOME "trash/ holds $n removed definition(s) with a service.env; delete them yourself once the data volumes are gone"
     return 0
 }
 
@@ -170,14 +178,18 @@ sec_live() {
             lines="$("$LSOF_BIN" -nP -iTCP:"$hp" -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}' || true)"
             [ -n "$lines" ] || continue
             seen=1
-            case "$lines" in
-                *'*:'*|*0.0.0.0:*|*'[::]:'*) exposed="$exposed $hp";;
-            esac
+            # Anything that is not a loopback address counts: *, 0.0.0.0, [::] and a LAN address alike.
+            while IFS= read -r addr; do
+                case "$addr" in
+                    127.*:*|'[::1]:'*) ;;
+                    *) exposed="$exposed $hp"; break;;
+                esac
+            done <<<"$lines"
         done
         if [ "$lsof_ok" = 0 ]; then
             :
         elif [ -n "$exposed" ]; then
-            sec_emit FAIL exposed-listener "$svc" "port(s)$exposed listen on all interfaces (reachable from the network)"
+            sec_emit FAIL exposed-listener "$svc" "port(s)$exposed listen beyond loopback (reachable from the network)"
         elif [ "$seen" = 1 ]; then
             sec_emit ok exposed-listener "$svc" "listens on loopback only"
         else
@@ -188,12 +200,12 @@ sec_live() {
         wide="" uid="" seen=0
         while IFS=$'\t' read -r kind addr port; do
             case "$kind" in
-                bind) seen=1; case "$addr" in 0.0.0.0|-|'::') wide="$wide $port";; esac;;
+                bind) seen=1; is_loopback_addr "$addr" || wide="$wide $port";;
                 uid) uid="$addr";;
             esac
         done <<<"$info"
         if [ -n "$wide" ]; then
-            sec_emit FAIL inspect-bind "$svc" "published on all interfaces for port(s)$wide (expected 127.0.0.1)"
+            sec_emit FAIL inspect-bind "$svc" "published beyond loopback for port(s)$wide (expected 127.0.0.1)"
         elif [ "$seen" = 1 ]; then
             sec_emit ok inspect-bind "$svc" "published ports bound to loopback"
         fi

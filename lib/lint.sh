@@ -38,6 +38,7 @@ lint_service() {
     img="${IMAGE##*/}"
     case "$img" in *:*) tag="${img##*:}";; esac
     case "$IMAGE" in
+        [!A-Za-z0-9]*) emit_row FAIL image "$svc" "IMAGE must start with a letter or digit (a leading '-' would be read as a runtime flag)";;
         *[!A-Za-z0-9._/:@-]*) emit_row FAIL image "$svc" "IMAGE has characters outside [A-Za-z0-9._/:@-]";;
         *)  if [ -z "$tag" ] && [ "${IMAGE#*@}" = "$IMAGE" ]; then
                 emit_row FAIL image "$svc" "IMAGE has no tag; pin a version"
@@ -65,10 +66,9 @@ lint_service() {
             emit_row FAIL ports "$svc" "host port $hp is already declared by another service (see: yarde ports)"; bad=1
         fi
     done
-    case "$BIND_ADDR" in
-        127.*|::1) ;;
-        *) emit_row FAIL ports "$svc" "BIND_ADDR=$BIND_ADDR publishes beyond loopback (must be 127.0.0.1)"; bad=1;;
-    esac
+    if ! is_loopback_addr "$BIND_ADDR"; then
+        emit_row FAIL ports "$svc" "BIND_ADDR=$BIND_ADDR publishes beyond loopback (must be 127.0.0.1)"; bad=1
+    fi
     [ "$bad" = 0 ] && emit_row ok ports "$svc" "ports ${PORTS:-(none)} on $BIND_ADDR"
 
     # health / connect: no credentials, and $ must reach the container's shell unexpanded
@@ -92,29 +92,45 @@ lint_service() {
     fi
 
     # mounts and volumes stay inside this service
-    local bm src dv vol
+    local bm src tgt real realdir dv vol
+    realdir="$(cd -P "$dir" 2>/dev/null && pwd -P)"
     for bm in $BIND_MOUNTS; do
+        # The entry is spliced into a comma-separated --mount spec: a comma would add a field
+        # (a second source=, for instance) that the checks below never see.
+        case "$bm" in *,*) emit_row FAIL mounts "$svc" "bind mount entry contains ','"; continue;; esac
         src="${bm%%:*}"
         case "$src" in
             "$dir"/*) ;;
             *) emit_row FAIL mounts "$svc" "bind mount source $src is outside \$SERVICE_DIR"; continue;;
         esac
         case "$src" in *..*) emit_row FAIL mounts "$svc" "bind mount source contains '..'"; continue;; esac
-        [ -d "$src" ] || emit_row FAIL mounts "$svc" "bind mount source is not a directory: ${src#"$dir"/} (single files cannot be mounted)"
+        tgt="${bm#*:}"; tgt="${tgt%:ro}"
+        case "$tgt" in
+            /*:*|[!/]*|'') emit_row FAIL mounts "$svc" "bind mount '${bm#"$dir"/}' is not \$SERVICE_DIR/<dir>:/target[:ro]"; continue;;
+        esac
+        if [ -d "$src" ]; then
+            # A symlink inside the service directory must not smuggle a host path into the container.
+            real="$(cd -P "$src" 2>/dev/null && pwd -P)"
+            case "$real" in
+                "$realdir"/*) ;;
+                *) emit_row FAIL mounts "$svc" "bind mount source ${src#"$dir"/} resolves outside \$SERVICE_DIR (symlink)"; continue;;
+            esac
+        else
+            emit_row FAIL mounts "$svc" "bind mount source is not a directory: ${src#"$dir"/} (single files cannot be mounted)"
+        fi
         case "$bm" in *:ro) ;; *) emit_row warn mounts "$svc" "bind mount ${src#"$dir"/} is writable (append :ro)";; esac
     done
     for dv in $DATA_VOLUMES; do
         vol="${dv%%:*}"
-        case "$vol" in
-            "$YARDE_PREFIX"*) ;;
-            *) emit_row FAIL volumes "$svc" "volume '$vol' must be named ${YARDE_PREFIX}<service>-<role> (host paths and other tools' volumes are not allowed)";;
-        esac
+        own_volume "$svc" "$vol" \
+            || emit_row FAIL volumes "$svc" "volume '$vol' must be named ${YARDE_PREFIX}${svc}-<role> (host paths, other tools' volumes and other services' volumes are not allowed)"
         case "${dv#*:}" in /*) ;; *) emit_row FAIL volumes "$svc" "volume target in '$dv' must be an absolute path";; esac
     done
 
     # flags
     local tok
-    for tok in $EXTRA_FLAGS; do
+    split_words "$EXTRA_FLAGS"
+    for tok in "${WORDS[@]+"${WORDS[@]}"}"; do
         case "$tok" in
             -*) case "$EXTRA_FLAGS_OK" in
                     *" ${tok%%=*} "*) ;;

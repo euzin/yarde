@@ -123,6 +123,26 @@ evil 'IMAGE="x/y:1"' 'DATA_VOLUMES="devenv-redis-data:/data"'
 check "lint FAILs another tool's volume" out_has "FAIL.*\[volumes\]" "$YARDE" lint evil
 evil 'IMAGE="x/y:1"' 'BIND_MOUNTS="/etc:/etc:ro"'
 check "lint FAILs a bind mount outside the service directory" out_has "FAIL.*\[mounts\]" "$YARDE" lint evil
+mkdir -p "$YARDE_HOME/services/evil/init"
+evil 'IMAGE="x/y:1"' 'BIND_MOUNTS="$SERVICE_DIR/init:/x,source=/etc:ro"'
+check "lint FAILs a comma (extra --mount field) in a bind mount" out_has "FAIL.*\[mounts\].*','" "$YARDE" lint evil
+evil 'IMAGE="x/y:1"' 'BIND_MOUNTS="$SERVICE_DIR/init:relative:ro"'
+check "lint FAILs a bind mount target that is not an absolute path" out_has "FAIL.*\[mounts\]" "$YARDE" lint evil
+ln -s /etc "$YARDE_HOME/services/evil/link"
+evil 'IMAGE="x/y:1"' 'BIND_MOUNTS="$SERVICE_DIR/link:/host:ro"'
+check "lint FAILs a bind mount whose source is a symlink out of the service directory" out_has "FAIL.*\[mounts\].*symlink" "$YARDE" lint evil
+rm "$YARDE_HOME/services/evil/link"
+evil 'IMAGE="x/y:1"' 'BIND_MOUNTS="$SERVICE_DIR/init:/x:ro"'
+check "lint accepts a read-only bind mount inside the service directory" out_lacks "\[mounts\]" "$YARDE" lint evil
+rmdir "$YARDE_HOME/services/evil/init"
+evil 'IMAGE="x/y:1"' 'DATA_VOLUMES="yarde-postgres-data:/data"'
+check "lint FAILs another service's volume" out_has "FAIL.*\[volumes\].*yarde-evil-<role>" "$YARDE" lint evil
+evil 'IMAGE="-x/y:1"'
+check "lint FAILs an image that starts with a dash" out_has "FAIL.*\[image\].*start with" "$YARDE" lint evil
+evil 'IMAGE="x/y:1"' 'PORTS="18100:80"' 'BIND_ADDR="127.0.0.1.example"'
+check "lint FAILs a BIND_ADDR that only starts with 127." out_has "FAIL.*\[ports\].*beyond loopback" "$YARDE" lint evil
+evil 'IMAGE="x/y:1"' "ARGS='--include=* /*'"
+check "ARGS reach the runtime without pathname expansion" bash -c 'cd / && "'"$YARDE"'" up --dry-run evil 2>&1 | grep -qF -- "x/y:1 --include=* /*"'
 evil 'IMAGE="x/y:1"' "HEALTH_CMD='tool -u a -p zzfakepw2'"
 check "lint FAILs a password argument in HEALTH_CMD" out_has "FAIL.*\[health\]" "$YARDE" lint evil
 evil 'IMAGE="x/y:1"' "CONNECT='mysql://u:zzfakepw4@127.0.0.1:3306/db'"
@@ -168,6 +188,15 @@ check "info --show-secrets is refused when output is not a terminal" bash -c '! 
 check "info --env-file prints only the path" bash -c '[ "$("'"$YARDE"'" info --env-file postgres)" = "'"$YARDE_HOME"'/services/postgres/service.env" ]'
 check "info masks a key marked as secret by yarde new" bash -c '
     "'"$YARDE"'" new s4 --image x/y:1 --port auto:18003 --secret OPAQUE >/dev/null && "'"$YARDE"'" info s4 | grep -q "OPAQUE=\*\*\*\*\*\*\*\*"'
+check "info masks a URL that embeds a password, whatever the key is called" bash -c '
+    "'"$YARDE"'" new s5 --image x/y:1 --port auto:18004 --env "UPSTREAM=amqp://u:zzfakepw9@10.0.0.1/" >/dev/null 2>&1 &&
+    ! "'"$YARDE"'" info s5 | grep -q zzfakepw9 && ! "'"$YARDE"'" info --json s5 | grep -q zzfakepw9 && "'"$YARDE"'" info s5 | grep -q "UPSTREAM=\*\*\*\*\*\*\*\*"'
+check "new warns when a credential is typed as --env, without echoing it" bash -c '
+    out="$("'"$YARDE"'" new s6 --image x/y:1 --port auto:18005 --env API_TOKEN=zzfakepw8 2>&1)"
+    grep -q "warn: --env API_TOKEN" <<<"$out" && ! grep -q zzfakepw8 <<<"$out"'
+check "new rejects a short --secret length" bash -c '! "'"$YARDE"'" new s7 --image x/y:1 --secret PW:4 && [ ! -e "'"$YARDE_HOME"'/services/s7" ]'
+check "info rejects a path-like project name" bash -c '
+    printf "NOTES=\"outside\"\n" > "'"$T"'/outside.conf"; ! "'"$YARDE"'" info ../../outside 2>&1 | grep -q "notes: outside"'
 check "security never prints the password" out_lacks "$PW" "$YARDE" security --static
 check "lint never prints the password" out_lacks "$PW" "$YARDE" lint
 check "ports --json lists declared host ports" json_expr "any(p['service']=='redis' and p['host']==6379 for p in d['ports'])" "$YARDE" ports --json
@@ -225,6 +254,11 @@ check "up succeeds when every service is healthy" "$YARDE" up slow redis
 check "down stops a running service" out_has "redis: stopping" "$YARDE" down redis
 : > "$AL"
 check "reset --yes deletes only the service's own yarde volumes" bash -c 'STUB_ARGS_LOG="'"$AL"'" "'"$YARDE"'" reset redis --yes && grep -q "volume rm yarde-redis-data" "'"$AL"'" && ! grep -q "volume rm devenv" "'"$AL"'"'
+printf 'DATA_VOLUMES="yarde-redis-data:/data yarde-postgres-data:/pg"\n' >> "$(conf redis)"
+: > "$AL"
+check "reset skips a volume that belongs to another service" bash -c '
+    STUB_ARGS_LOG="'"$AL"'" "'"$YARDE"'" reset redis --yes >/dev/null 2>&1; ! grep -q "volume rm yarde-postgres-data" "'"$AL"'"'
+sed -i.bak '$d' "$(conf redis)" && rm -f "$(conf redis).bak"
 check "reset without --yes aborts on anything but y" bash -c '! echo n | "'"$YARDE"'" reset redis'
 
 # conf drift: the container's yarde.conf label vs the current conf (redis is "running" in the stub)
@@ -310,6 +344,9 @@ chmod 700 "$SEC"; chmod 600 "$SEC/services/redis/service.env"; rm -f "$SEC/proje
 check "security: warnings alone exit 0" secrun "$YARDE" security --static
 check "security: summary line reports 0 FAIL" out_has "security: 0 FAIL" secrun "$YARDE" security --static
 
+mkdir -p "$SEC/trash/old-20260101-000000"; : > "$SEC/trash/old-20260101-000000/service.env"
+check "security: env files left in trash are noted" out_has "note .*\[trash-cred\].*1 removed" secrun "$YARDE" security --static
+
 # live checks
 check "security --live: skipped with a note when the system is down" out_has "live checks skipped" secrun env STUB_SYSTEM=down "$YARDE" security --live
 check "security --live: inspect 0.0.0.0 publish is FAIL" out_has "FAIL .*\[inspect-bind\]" secrun env STUB_INSPECT_JSON="$SJ" "$YARDE" security --live
@@ -319,6 +356,8 @@ check "security --live: uid 0 init process is noted" out_has "note .*\[running-a
 check "security --live: inspect env leak is noted" out_has "inspect-env-leak" secrun "$YARDE" security --live
 check "security --live: all-interface listener is FAIL" out_has "FAIL .*\[exposed-listener\]" secrun env STUB_LSOF_ADDR='*' "$YARDE" security --live
 check "security --live: loopback listener is ok" out_has "ok .*\[exposed-listener\] redis: listens on loopback only" secrun env STUB_LSOF_ADDR=127.0.0.1 "$YARDE" security --live
+check "security --live: a LAN-address listener is FAIL" out_has "FAIL .*\[exposed-listener\]" secrun env STUB_LSOF_ADDR=192.168.0.7 "$YARDE" security --live
+check "security --live: inspect LAN-address publish is FAIL" out_has "FAIL .*\[inspect-bind\]" secrun env STUB_INSPECT_JSON="${SJ//0.0.0.0/192.168.0.7}" "$YARDE" security --live
 check "security --live: a missing lsof is a warn, never a silent pass" bash -c '
     out="$(YARDE_HOME="'"$SEC"'" LSOF_BIN=/nonexistent/lsof "'"$YARDE"'" security --live 2>&1)"
     grep -q "warn .*lsof not found" <<<"$out" && ! grep -q "listens on loopback only\|no listener found" <<<"$out"'
@@ -403,6 +442,8 @@ ok = (m[\"manifest_version\"]==3 and m[\"permissions\"]==[\"nativeMessaging\",\"
       and os.path.isfile(os.path.join(root, m[\"side_panel\"][\"default_path\"]))
       and os.path.isfile(os.path.join(root, m[\"background\"][\"service_worker\"])))
 sys.exit(0 if ok else 1)" "'"$ROOT"'/extension"'
+check "extension panel opens only loopback URLs from connect hints" bash -c '
+    grep -q "const isUrl = loopbackUrl(c);" "'"$ROOT"'/extension/panel.js" && grep -q "u.hostname === \"127.0.0.1\"" "'"$ROOT"'/extension/panel.js"'
 check "extension panel loads only files that exist" bash -c '
     cd "'"$ROOT"'/extension" && for f in $(grep -oE "(href|src)=\"[^\"]+\"" panel.html | cut -d\" -f2); do [ -f "$f" ] || exit 1; done'
 NM="$T/nm"

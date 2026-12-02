@@ -18,7 +18,9 @@ import json
 import re
 import sys
 
-SECRET_KEY = re.compile(r"PASSWORD|PASSWD|PWD|SECRET|TOKEN|AUTH|CREDENTIAL|KEY", re.I)
+SECRET_KEY = re.compile(r"PASS|PWD|SECRET|TOKEN|AUTH|CREDENTIAL|KEY|DSN", re.I)
+# A value can carry a password under any key name: scheme://user:password@host
+SECRET_VALUE = re.compile(r"://[^/@\s:]*:[^/@\s]+@")
 MASK = "********"
 
 
@@ -48,7 +50,7 @@ def env_entries(path, show=False):
                     continue
                 k, _, v = line.partition("=")
                 k = k.strip()
-                secret = marked or bool(SECRET_KEY.search(k))
+                secret = marked or bool(SECRET_KEY.search(k)) or bool(SECRET_VALUE.search(v))
                 out.append((k, v.strip() if show or not secret else MASK))
                 marked = False
     except OSError:
