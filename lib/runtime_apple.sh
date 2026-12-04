@@ -2,12 +2,43 @@
 # its flags and its JSON shapes. Everything else calls rt_*; a second runtime would be another
 # file implementing the same functions (selected by YARDE_RUNTIME in bin/yarde).
 
-CONTAINER_BIN="${CONTAINER_BIN:-/usr/local/bin/container}"
+# An explicit CONTAINER_BIN wins. Otherwise the first executable candidate is used: the official .pkg
+# installs to /usr/local/bin, Homebrew to /opt/homebrew/bin. PATH is deliberately not searched, so an
+# unrelated `container` executable earlier in PATH is never run as the runtime.
+CONTAINER_BIN_CANDIDATES="${CONTAINER_BIN_CANDIDATES:-/usr/local/bin/container:/opt/homebrew/bin/container}"
+if [ -n "${CONTAINER_BIN:-}" ]; then
+    CONTAINER_BIN_EXPLICIT=1
+else
+    CONTAINER_BIN_EXPLICIT=0
+    CONTAINER_BIN="${CONTAINER_BIN_CANDIDATES%%:*}"
+    _rt_ifs="$IFS"; IFS=:
+    for _rt_c in $CONTAINER_BIN_CANDIDATES; do
+        if [ -x "$_rt_c" ]; then CONTAINER_BIN="$_rt_c"; break; fi
+    done
+    IFS="$_rt_ifs"; unset _rt_ifs _rt_c
+fi
 
 rt_name() { echo "Apple Container"; }
 rt_available() { [ -x "$CONTAINER_BIN" ]; }
-rt_missing_hint() { echo "container binary missing at $CONTAINER_BIN (install Apple Container)"; }
+rt_bin_path() { echo "$CONTAINER_BIN"; }
+rt_missing_hint() {
+    if [ "$CONTAINER_BIN_EXPLICIT" = 1 ]; then
+        echo "container binary missing at $CONTAINER_BIN (set by CONTAINER_BIN)"
+    else
+        echo "container binary not found (checked: ${CONTAINER_BIN_CANDIDATES//:/, }); install Apple Container, or set CONTAINER_BIN to its path"
+    fi
+}
 rt_version() { "$CONTAINER_BIN" --version 2>/dev/null | head -1; }
+
+# Lines for the native-host launcher (Chrome starts it with an empty environment). Only an explicitly
+# set binary path is passed on; an auto-detected one is found again at run time, so the launcher does
+# not pin a path that a later reinstall would make stale. Fails for a path the launcher cannot carry.
+rt_launcher_env() {
+    [ "$CONTAINER_BIN_EXPLICIT" = 1 ] || return 0
+    case "$CONTAINER_BIN" in /*) ;; *) return 1;; esac
+    case "$CONTAINER_BIN" in *"'"*) return 1;; esac
+    echo "export CONTAINER_BIN='$CONTAINER_BIN'"
+}
 
 rt_system_running() { "$CONTAINER_BIN" system status >/dev/null 2>&1; }
 rt_system_start() { "$CONTAINER_BIN" system start --enable-kernel-install; }

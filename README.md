@@ -16,6 +16,8 @@ Claude Code와 Codex에서 스킬로 대화하며 서비스를 추가·기동하
 
 요구 사항: macOS, [Apple Container](https://github.com/apple/container), bash, python3.
 
+Apple Container는 공식 `.pkg`(`/usr/local/bin/container`)와 Homebrew(`/opt/homebrew/bin/container`) 설치를 모두 인식한다. 다른 경로에 설치했다면 `CONTAINER_BIN`에 절대 경로를 지정한다. Chrome 확장을 쓴다면 `CONTAINER_BIN`을 지정한 상태로 `yarde extension install`을 실행해야 확장에도 반영된다.
+
 ```sh
 git clone https://github.com/euzin/yarde.git && cd yarde
 bin/yarde setup            # ~/.yarde 생성, ~/.local/bin/yarde 심링크
@@ -178,6 +180,8 @@ Runtime calls: `lib/runtime_apple.sh`
 ## Install
 
 Requirements: macOS, [Apple Container](https://github.com/apple/container), bash, python3.
+
+Apple Container is found whether it was installed from the official `.pkg` (`/usr/local/bin/container`) or with Homebrew (`/opt/homebrew/bin/container`). For any other location, set `CONTAINER_BIN` to the absolute path. If you use the Chrome extension, run `yarde extension install` with `CONTAINER_BIN` set so the extension uses it too.
 
 ```sh
 git clone https://github.com/euzin/yarde.git && cd yarde
