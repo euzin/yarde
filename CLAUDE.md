@@ -39,7 +39,8 @@
 - 확장 host가 받는 명령은 `watch`, `pause`, `status`, `up`, `down`, `up-all`, `recover`뿐이다. `rm`/`reset`/`restart`/`exec`/`remove`를 추가하지 않는다. host는 yarde CLI만 호출하고 런타임이나 서비스 파일을 직접 읽지 않는다.
 - 확장 패널은 폴링하지 않는다. host의 수집 루프 3개(상태 2초, health 10초, 메모리·CPU 연속)가 값이 바뀔 때 `snapshot`을 보낸다. 느린 값을 빠른 값과 한 응답에 묶지 않는다.
 - `manifest.json`의 `key`가 확장 ID를 정한다. `key`를 바꾸면 `yarde extension install`을 다시 해야 한다.
-- 테스트 환경변수: `CONTAINER_BIN`, `LSOF_BIN`, `YARDE_HOME`, `CHROME_NM_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`.
+- 런타임 바이너리는 `CONTAINER_BIN`이 있으면 그 경로, 없으면 `CONTAINER_BIN_CANDIDATES`(콜론 구분, 기본 `.pkg` 경로 → Homebrew 경로)에서 처음 실행 가능한 파일을 쓴다. `PATH`는 탐색하지 않는다.
+- 테스트 환경변수: `CONTAINER_BIN`, `CONTAINER_BIN_CANDIDATES`, `LSOF_BIN`, `YARDE_HOME`, `CHROME_NM_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`.
 
 ## 알려진 함정 (Apple Container)
 
@@ -47,5 +48,5 @@
 - named volume은 루트에 `lost+found`가 있는 root 소유 ext4다. 데이터 디렉터리는 마운트 한 단계 아래에 두고, 비root 이미지는 `RUN_AS="0:0"` 또는 entrypoint 스크립트로 처리한다.
 - bind mount 대상은 디렉터리여야 한다 (단일 파일 불가).
 - `up`은 기존 컨테이너를 재사용한다. conf 변경은 `restart`로 반영하고, 컨테이너의 `yarde.conf` 라벨(run 플래그 해시)과 현재 conf가 다르면 `up`/`doctor`가 경고한다.
-- Chrome은 native host를 환경변수 없이 실행한다. `yarde extension install`이 만든 `$YARDE_HOME/run/yarde-host`가 `YARDE_HOME`을 넘긴다.
+- Chrome은 native host를 환경변수 없이 실행한다. `yarde extension install`이 만든 `$YARDE_HOME/run/yarde-host`가 `YARDE_HOME`을 넘기고, 설치 시점에 `CONTAINER_BIN`이 지정돼 있었으면 그 값도 넘긴다(`rt_launcher_env`). 자동 탐색된 경로는 launcher에 넣지 않는다.
 - `HEALTH_CMD`는 컨테이너 안에서 실행되므로, 호스트→컨테이너 포트 전달이 깨져도 `up`은 healthy로 보고한다. 실제로 `yardenet` 네트워크 인스턴스 하나가 TCP 연결만 받고 데이터를 넘기지 않은 적이 있다 (같은 시점에 새로 만든 네트워크와 기본 네트워크는 정상). 호스트에서 응답이 없으면 `nc`로 확인하고, yarde 컨테이너를 `yarde rm`으로 내린 뒤 런타임에서 네트워크를 지우고 `yarde init`으로 다시 만든다 (볼륨은 유지된다).

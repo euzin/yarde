@@ -367,6 +367,15 @@ check "security --live --json is valid JSON" json_ok "$YARDE" security --live --
 # --- runtime layer, names, repo hygiene ---
 check "only lib/runtime_apple.sh knows the runtime binary" bash -c '
     cd "'"$ROOT"'" && ! grep -rlE "CONTAINER_BIN|bin/container" bin lib extension skill | grep -v "^lib/runtime_apple.sh$" | grep -q .'
+check "runtime binary: without CONTAINER_BIN the first existing candidate is used" bash -c '
+    out="$(env -u CONTAINER_BIN CONTAINER_BIN_CANDIDATES="/nonexistent/a/container:'"$CONTAINER_BIN"'" "'"$YARDE"'" doctor 2>&1)"
+    grep -qF "ok    runtime binary:" <<<"$out" && grep -qF "('"$CONTAINER_BIN"')" <<<"$out"'
+check "runtime binary: no candidate found fails and names every path checked" bash -c '
+    out="$(env -u CONTAINER_BIN CONTAINER_BIN_CANDIDATES="/nonexistent/a/container:/nonexistent/b/container" "'"$YARDE"'" init 2>&1)"; rc=$?
+    [ "$rc" -ne 0 ] && grep -qF "/nonexistent/a/container, /nonexistent/b/container" <<<"$out" && grep -q "set CONTAINER_BIN" <<<"$out"'
+check "runtime binary: an explicit CONTAINER_BIN wins over the candidates" bash -c '
+    out="$(CONTAINER_BIN=/nonexistent/x/container CONTAINER_BIN_CANDIDATES="'"$CONTAINER_BIN"'" "'"$YARDE"'" init 2>&1)"; rc=$?
+    [ "$rc" -ne 0 ] && grep -qF "missing at /nonexistent/x/container" <<<"$out"'
 check "names: the panel and the host use the names from lib/names.sh" bash -c '
     . "'"$ROOT"'/lib/names.sh"
     grep -q "const HOST = \"$EXT_HOST_NAME\";" "'"$ROOT"'/extension/panel.js" && grep -qF "LOG_TAG = \"$LOG_TAG\"" "'"$ROOT"'/extension/host/yarde_host.py"'
@@ -455,6 +464,18 @@ check "the launcher gives the host this data directory with an empty environment
     env -i CONTAINER_BIN="'"$CONTAINER_BIN"'" LSOF_BIN="'"$LSOF_BIN"'" STUB_SYSTEM=up PATH=/usr/bin:/bin \
         python3 "'"$ROOT"'/tests/nm_client.py" "'"$YARDE_HOME"'/run/yarde-host" "{\"cmd\":\"status\"}" --exec |
         python3 -c "import json,sys; r=json.loads(sys.stdin.readline()); sys.exit(0 if r[\"ok\"] and any(s[\"name\"]==\"s2\" for s in r[\"services\"]) else 1)"'
+check "the launcher carries an explicit runtime binary path, so the host needs no environment" bash -c '
+    grep -qxF "export CONTAINER_BIN='"'"''"$CONTAINER_BIN"''"'"'" "'"$YARDE_HOME"'/run/yarde-host" &&
+    env -i LSOF_BIN="'"$LSOF_BIN"'" STUB_SYSTEM=up PATH=/usr/bin:/bin \
+        python3 "'"$ROOT"'/tests/nm_client.py" "'"$YARDE_HOME"'/run/yarde-host" "{\"cmd\":\"status\"}" --exec |
+        python3 -c "import json,sys; r=json.loads(sys.stdin.readline()); sys.exit(0 if r[\"ok\"] and any(s[\"name\"]==\"s2\" for s in r[\"services\"]) else 1)"'
+check "the launcher does not pin an auto-detected runtime binary path" bash -c '
+    env -u CONTAINER_BIN CONTAINER_BIN_CANDIDATES="'"$CONTAINER_BIN"'" CHROME_NM_DIR="'"$NM"'" "'"$YARDE"'" extension install >/dev/null &&
+    ! grep -q "CONTAINER_BIN" "'"$YARDE_HOME"'/run/yarde-host"; rc=$?
+    CHROME_NM_DIR="'"$NM"'" "'"$YARDE"'" extension install >/dev/null; exit $rc'
+check "extension install refuses a relative runtime binary path" bash -c '
+    out="$(CONTAINER_BIN=stub/container CHROME_NM_DIR="'"$NM"'" "'"$YARDE"'" extension install 2>&1)"; rc=$?
+    [ "$rc" -ne 0 ] && grep -q "must be absolute" <<<"$out"'
 check "extension id is derived from the manifest key (32 chars)" bash -c '[ "$("'"$YARDE"'" extension status | sed -n "s/^extension id: *//p" | tr -d "\n" | wc -c | tr -d " ")" = 32 ]'
 check "extension uninstall removes the host manifest and the launcher" bash -c '
     CHROME_NM_DIR="'"$NM"'" "'"$YARDE"'" extension uninstall >/dev/null && [ ! -e "'"$NM"'/com.yarde.host.json" ] && [ ! -e "'"$YARDE_HOME"'/run/yarde-host" ]'

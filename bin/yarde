@@ -606,7 +606,7 @@ cmd_doctor() {
     local fail=0 up=0
     echo "yarde doctor ($(rt_name))"
     if rt_available; then
-        echo "ok    runtime binary: $(rt_version)"
+        echo "ok    runtime binary: $(rt_version) ($(rt_bin_path))"
     else
         echo "FAIL  $(rt_missing_hint)"; fail=1
     fi
